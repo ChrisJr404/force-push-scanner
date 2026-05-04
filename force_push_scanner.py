@@ -319,7 +319,12 @@ def identify_base_commit(repo_path: Path, since_commit:str) -> str:
     return ""
 
 
-def scan_commits(repo_user: str, repos: Dict[str, List[dict]]) -> None:
+def scan_commits(
+    repo_user: str,
+    repos: Dict[str, List[dict]],
+    show: bool = False,
+    scan: bool = True,
+) -> None:
     for repo_url, commits in repos.items():
         print(f"\n[>] Scanning repo: {repo_url}")
 
@@ -365,9 +370,29 @@ def scan_commits(repo_user: str, repos: Dict[str, List[dict]]) -> None:
                         print(f"    fetch/checkout failed: {err} — skipping commit")
                     continue
 
+                # When --show is set, print the raw `git show` output for the
+                # oops commit so the user can inspect the patch directly or
+                # pipe it to an external tool. Combined with --scan it runs
+                # both — print the diff, then run trufflehog. See #2.
+                if show:
+                    try:
+                        diff_output = run(
+                            ["git", "show", "--no-color", before], cwd=tmp_path
+                        )
+                        # Header line so the user can tell which commit the
+                        # following diff belongs to when scanning multiple
+                        # commits in one invocation.
+                        print(f"\n[git show {before}]\n{diff_output}")
+                    except RunCmdError as err:
+                        print(f"    git show {before} failed: {err}")
+
+                if not scan:
+                    # --show without --scan skips the trufflehog pass entirely.
+                    continue
+
                 # Pass in the since_commit and branch values for trufflehog
                 findings = scan_with_trufflehog(tmp_path, since_commit=since_commit, branch=before)
-                
+
                 if findings:
                     for f in findings:
                         _print_formatted_finding(f, repo_url)
@@ -405,9 +430,9 @@ def main() -> None:
 
     repos = gather_commits(args.input_org, events_path, db_path)
     report(args.input_org, repos)
-    
-    if args.scan:
-        scan_commits(args.input_org, repos)
+
+    if args.scan or args.show:
+        scan_commits(args.input_org, repos, show=args.show, scan=args.scan)
     else:
         print("[✓] Exiting without scan.")
 
@@ -425,6 +450,15 @@ def parse_args() -> argparse.Namespace:
         "--scan",
         action="store_true",
         help="Run a trufflehog scan on every force-pushed commit",
+    )
+    parser.add_argument(
+        "--show",
+        action="store_true",
+        help=(
+            "Print 'git show <commit>' output for every force-pushed commit. "
+            "Useful for manual review or piping the patch to an external tool. "
+            "Can be combined with --scan to also run trufflehog on each commit."
+        ),
     )
     parser.add_argument(
         "--verbose",
